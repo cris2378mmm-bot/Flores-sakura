@@ -1,0 +1,1103 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#050505" />
+    <link rel="icon" href="data:," />
+    <title>Ramo sakura para Reyna</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: radial-gradient(120% 90% at 50% 42%, #170b11 0%, #050505 58%, #000 100%);
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      }
+      main { position: fixed; inset: 0; height: 100dvh; }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+        cursor: grab;
+        outline: none;
+      }
+      canvas:active { cursor: grabbing; }
+      canvas:focus-visible { outline: 1px solid rgba(253, 198, 218, 0.55); outline-offset: -6px; }
+      .dedication {
+        position: fixed;
+        left: max(20px, env(safe-area-inset-left, 0px));
+        bottom: calc(18px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+        margin: 0;
+        color: #bebebe;
+        font-size: 13px;
+        letter-spacing: 0.04em;
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9);
+        pointer-events: none;
+        user-select: none;
+      }
+      @media (min-width: 760px) {
+        .dedication { left: 34px; bottom: calc(28px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); font-size: 14px; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <canvas id="scene" tabindex="0" role="img"
+        aria-label="Ramo de flores sakura formado con código, con una mariposa azul y pétalos cayendo. Toca para repetir la entrada y arrastra para girarlo."></canvas>
+      <p class="dedication">para Reyna — Cris</p>
+    </main>
+
+    <script>
+    (function () {
+      "use strict";
+
+      /* ---------- utilidades ---------- */
+      var TAU = Math.PI * 2;
+      function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      function smoothstep(a, b, x) {
+        var t = clamp((x - a) / (b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      }
+      function mixc(c1, c2, t) {
+        return [lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t)];
+      }
+      function scalec(c, f) { return [c[0] * f, c[1] * f, c[2] * f]; }
+      // RNG con semilla: el ramo es el mismo en cada visita
+      var seed = 4;
+      function rng() {
+        seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+        var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      }
+      function rand(a, b) { return a + rng() * (b - a); }
+      function normalize3(x, y, z) {
+        var l = Math.sqrt(x * x + y * y + z * z) || 1;
+        return [x / l, y / l, z / l];
+      }
+      function direction(polar, azimuth) {
+        var s = Math.sin(polar);
+        return [s * Math.sin(azimuth), Math.cos(polar), s * Math.cos(azimuth)];
+      }
+      // base ortonormal de una flor: u (lateral), axis, v
+      function flowerFrame(axis, spin) {
+        var ref = Math.abs(axis[1]) > 0.9 ? [0, 0, 1] : [0, 1, 0];
+        var side = normalize3(
+          ref[1] * axis[2] - ref[2] * axis[1],
+          ref[2] * axis[0] - ref[0] * axis[2],
+          ref[0] * axis[1] - ref[1] * axis[0]);
+        var other = [
+          side[1] * axis[2] - side[2] * axis[1],
+          side[2] * axis[0] - side[0] * axis[2],
+          side[0] * axis[1] - side[1] * axis[0]];
+        var c = Math.cos(spin), s = Math.sin(spin);
+        var u = [c * side[0] + s * other[0], c * side[1] + s * other[1], c * side[2] + s * other[2]];
+        var v = [-s * side[0] + c * other[0], -s * side[1] + c * other[1], -s * side[2] + c * other[2]];
+        return { u: u, axis: axis, v: v };
+      }
+      function bezier(p0, p1, p2, p3, t) {
+        var m = 1 - t;
+        return [
+          m * m * m * p0[0] + 3 * m * m * t * p1[0] + 3 * m * t * t * p2[0] + t * t * t * p3[0],
+          m * m * m * p0[1] + 3 * m * m * t * p1[1] + 3 * m * t * t * p2[1] + t * t * t * p3[1],
+          m * m * m * p0[2] + 3 * m * m * t * p1[2] + 3 * m * t * t * p2[2] + t * t * t * p3[2]];
+      }
+
+      /* ---------- paleta y tokens (del script sakura_para_reyna.py) ---------- */
+      var SAKURA_WHITE = [255, 250, 252], SAKURA_PINK = [253, 196, 222], SAKURA_DEEP = [238, 128, 178];
+      var SAKURA_CENTER = [196, 52, 96];
+      var FILAMENT = [255, 228, 238], ANTHER = [250, 216, 112], STIGMA = [190, 90, 120];
+      var BLOSSOM_PINK = [246, 176, 204], BLOSSOM_PINK_DARK = [222, 102, 156];
+      var BLOSSOM_WHITE = [250, 226, 236], BLOSSOM_WHITE_DARK = [230, 128, 172];
+      var LEAF_LIGHT = [92, 142, 78], LEAF_DARK = [18, 48, 30];
+      var PAPER_LIGHT = [252, 230, 234], PAPER_DARK = [204, 158, 176];
+      var RIBBON_LIGHT = [255, 236, 226], RIBBON_DARK = [176, 120, 124];
+      var MORPHO_LIGHT = [120, 222, 255], MORPHO_BLUE = [26, 120, 246], MORPHO_EDGE = [22, 34, 84];
+
+      var M_SAKURA = 0, M_STAMEN = 1, M_BLOSSOM = 2, M_LEAF = 3, M_PAPER = 4, M_RIBBON = 5, M_WING = 6, M_DEW = 7;
+      var TOKENS = [
+        ["~;", "sakura()", "teamo{}sakura()"],
+        ["i;", "ij", "01"],
+        ["(;)", "sakura()", "sakura(){}"],
+        [";,", "leaf;", "leaf()"],
+        [":;", "wrap=", "paper[]="],
+        ["=-", "bow()", "ribbon[]"],
+        ["\\/", "fly()", "morpho{}"],
+        ["o", "o", "@"]
+      ];
+      // tipo de punto: 0 fijo, 1 pétalo sakura (abre), 2 centro/estambre sakura, 3 ala mariposa, 4 cuerpo mariposa
+      var K_STATIC = 0, K_PETAL = 1, K_STAMEN = 2, K_WING = 3, K_BODY = 4;
+
+      /* ---------- nube de puntos ---------- */
+      var P = { x: [], y: [], z: [], col: [], mat: [], kind: [], aux: [], arrive: [],
+                sBin: [], across: [], lift: [], cosPhi: [], sinPhi: [] };
+      var DOME = [0, 0.12, 0];
+      function climbOf(y) { return clamp((y + 5.0) / 7.2, 0, 1); }
+      function add(x, y, z, color, mat, kind, aux, arrive, extra) {
+        P.x.push(x); P.y.push(y); P.z.push(z);
+        P.col.push(color[0], color[1], color[2]);
+        P.mat.push(mat); P.kind.push(kind); P.aux.push(aux); P.arrive.push(arrive);
+        P.sBin.push(extra ? extra.sBin : 0);
+        P.across.push(extra ? extra.across : 0);
+        P.lift.push(extra ? extra.lift : 0);
+        P.cosPhi.push(extra ? extra.cosPhi : 1);
+        P.sinPhi.push(extra ? extra.sinPhi : 0);
+      }
+
+      /* ----- flores sakura grandes: 3 + 6 en anillos sobre la cúpula ----- */
+      var sakuraAxes = [];
+      var rings = [[3, 27, 30], [6, 70, 0]];
+      for (var ri = 0; ri < rings.length; ri++) {
+        for (var rk = 0; rk < rings[ri][0]; rk++) {
+          sakuraAxes.push(direction(
+            (rings[ri][1] + rand(-3, 3)) * Math.PI / 180,
+            TAU * rk / rings[ri][0] + (rings[ri][2] + rand(-4, 4)) * Math.PI / 180));
+        }
+      }
+      var FLOWERS = sakuraAxes.length; // 9
+      var flowerOrigin = new Float32Array(FLOWERS * 3);
+      var flowerU = new Float32Array(FLOWERS * 3);
+      var flowerAxis = new Float32Array(FLOWERS * 3);
+      var flowerV = new Float32Array(FLOWERS * 3);
+      var flowerSize = new Float32Array(FLOWERS);
+      var flowerOffset = new Float32Array(FLOWERS);
+
+      function petalColor(s, v, light, pink, deep) {
+        var blush = clamp(0.30 + 0.55 * s + 0.25 * Math.pow(Math.abs(v), 1.5), 0, 1);
+        var c = mixc(light, pink, blush);
+        var vein = 0.5 + 0.5 * Math.cos(v * 14 * (1 - 0.2 * s));
+        c = mixc(c, deep, 0.16 * Math.pow(vein, 3) * smoothstep(0.05, 0.75, s));
+        var heart = Math.exp(-Math.pow(v / (0.55 - 0.25 * s), 2)) * smoothstep(0.55, 0.08, s);
+        c = mixc(c, SAKURA_CENTER, 0.85 * heart);
+        c = mixc(c, deep, 0.30 * smoothstep(0.72, 1, Math.abs(v)) * smoothstep(0.15, 0.6, s));
+        return scalec(c, 0.74 + 0.26 * smoothstep(0, 0.18, s));
+      }
+      function petalShape(s) {
+        return Math.pow(Math.max(Math.sin(Math.PI * Math.pow(0.03 + 0.82 * s, 0.8)), 0), 0.60);
+      }
+
+      for (var f = 0; f < FLOWERS; f++) {
+        var axis = sakuraAxes[f];
+        var frame = flowerFrame(axis, rand(0, TAU));
+        var origin = [DOME[0] + axis[0] * 1.86, DOME[1] + axis[1] * 1.86, DOME[2] + axis[2] * 1.86];
+        flowerOrigin.set(origin, f * 3);
+        flowerU.set(frame.u, f * 3);
+        flowerAxis.set(frame.axis, f * 3);
+        flowerV.set(frame.v, f * 3);
+        flowerSize[f] = rand(0.95, 1.06);
+        flowerOffset[f] = rand(0, TAU);
+        var arriveF = 0.16 + 0.44 * climbOf(origin[1]);
+        var tint = rand(0.94, 1.03);
+
+        // 5 pétalos con muesca en la punta
+        for (var k = 0; k < 5; k++) {
+          var phi = TAU * k / 5;
+          var NS = 23, NV = 15;
+          for (var si = 0; si < NS; si++) {
+            var s = si / (NS - 1);
+            var shape = petalShape(s);
+            for (var vi = 0; vi < NV; vi++) {
+              var v = -1 + 2 * vi / (NV - 1);
+              var sTip = s - 0.12 * Math.exp(-Math.pow(v / 0.16, 2)) * smoothstep(0.72, 1, s);
+              var lift = (0.13 * v * v - 0.04 * Math.exp(-Math.pow(v / 0.20, 2))) * shape;
+              var col = scalec(petalColor(s, v, SAKURA_WHITE, SAKURA_PINK, SAKURA_DEEP), tint);
+              add(0, 0, 0, col, M_SAKURA, K_PETAL, f, arriveF + rand(-0.02, 0.02), {
+                sBin: Math.round(clamp(sTip, 0, 1) * 32),
+                across: v * shape * 0.40, lift: lift,
+                cosPhi: Math.cos(phi), sinPhi: Math.sin(phi)
+              });
+            }
+          }
+          // gotitas de rocío
+          for (var d = 0; d < 2; d++) {
+            var ds = rand(0.35, 0.9), dv = rand(-0.7, 0.7);
+            var dShape = petalShape(ds);
+            add(0, 0, 0, [255, 246, 250], M_DEW, K_PETAL, f, arriveF, {
+              sBin: Math.round(ds * 32), across: dv * dShape * 0.40, lift: 0.05,
+              cosPhi: Math.cos(phi), sinPhi: Math.sin(phi)
+            });
+          }
+        }
+        // disco central rojizo
+        for (var ci = 0; ci < 130; ci++) {
+          var ca = rand(0, TAU), cr = 0.24 * Math.sqrt(rng());
+          add(cr * Math.cos(ca), 0.05 + 0.05 * rng(), cr * Math.sin(ca),
+              scalec(SAKURA_CENTER, rand(0.85, 1.1)), M_SAKURA, K_STAMEN, f, arriveF);
+        }
+        // estambres: filamentos pálidos con anteras amarillas
+        var GOLDEN = Math.PI * (3 - Math.sqrt(5));
+        for (var st = 0; st < 18; st++) {
+          var sa = GOLDEN * st;
+          var out = [Math.cos(sa), 0, Math.sin(sa)];
+          var reach = 0.36 + 0.13 * ((st * 7) % 5) / 4;
+          var spread = 0.13 + 0.11 * ((st * 3) % 4) / 3;
+          for (var sp = 0; sp < 6; sp++) {
+            var t = sp / 5;
+            var px = out[0] * spread * t * t, pz = out[2] * spread * t * t;
+            var py = 0.06 + reach * t;
+            add(px, py, pz, FILAMENT, M_STAMEN, K_STAMEN, f, arriveF);
+          }
+          for (var an = 0; an < 6; an++) {
+            add(out[0] * spread + rand(-0.025, 0.025), 0.06 + reach + rand(-0.025, 0.025),
+                out[2] * spread + rand(-0.025, 0.025),
+                scalec(ANTHER, rand(0.85, 1.05)), M_STAMEN, K_STAMEN, f, arriveF);
+          }
+        }
+        // pistilo central
+        for (var pi = 0; pi < 7; pi++) {
+          add(0, 0.06 + 0.44 * pi / 6, 0, STIGMA, M_STAMEN, K_STAMEN, f, arriveF);
+        }
+        for (var pt = 0; pt < 8; pt++) {
+          add(rand(-0.03, 0.03), 0.52 + rand(-0.02, 0.02), rand(-0.03, 0.03),
+              STIGMA, M_STAMEN, K_STAMEN, f, arriveF);
+        }
+      }
+
+      /* ----- florecitas sakura de relleno en la cúpula ----- */
+      var blossomAxes = [];
+      (function () {
+        var candidates = [];
+        var N = 700, ga = Math.PI * (3 - Math.sqrt(5));
+        for (var i = 0; i < N; i++) {
+          var y = 1 - (i + 0.5) / N * 2;
+          if (y < Math.cos(102 * Math.PI / 180)) continue;
+          var r = Math.sqrt(1 - y * y), th = ga * i;
+          candidates.push([r * Math.sin(th), y, r * Math.cos(th)]);
+        }
+        // barajar con la semilla para que no se vea el patrón
+        for (var i2 = candidates.length - 1; i2 > 0; i2--) {
+          var j = Math.floor(rng() * (i2 + 1));
+          var tmp = candidates[i2]; candidates[i2] = candidates[j]; candidates[j] = tmp;
+        }
+        for (var ci2 = 0; ci2 < candidates.length; ci2++) {
+          var spot = candidates[ci2], ok = true;
+          for (var a2 = 0; a2 < sakuraAxes.length; a2++) {
+            var dot = spot[0] * sakuraAxes[a2][0] + spot[1] * sakuraAxes[a2][1] + spot[2] * sakuraAxes[a2][2];
+            if (dot > Math.cos(0.31)) { ok = false; break; }
+          }
+          if (!ok) continue;
+          for (var b2 = 0; b2 < blossomAxes.length; b2++) {
+            var dot2 = spot[0] * blossomAxes[b2][0] + spot[1] * blossomAxes[b2][1] + spot[2] * blossomAxes[b2][2];
+            if (dot2 > Math.cos(0.34)) { ok = false; break; }
+          }
+          if (ok) blossomAxes.push(spot);
+        }
+      })();
+
+      for (var bi = 0; bi < blossomAxes.length; bi++) {
+        var bAxis = blossomAxes[bi];
+        var bFrame = flowerFrame(bAxis, rand(0, TAU));
+        var bOrigin = [DOME[0] + bAxis[0] * 1.72, DOME[1] + bAxis[1] * 1.72, DOME[2] + bAxis[2] * 1.72];
+        var cream = rng() < 0.45;
+        var bLight = cream ? BLOSSOM_WHITE : BLOSSOM_PINK;
+        var bDark = cream ? BLOSSOM_WHITE_DARK : BLOSSOM_PINK_DARK;
+        var bArrive = 0.12 + 0.44 * climbOf(bOrigin[1]);
+        var SIZE = 0.58;
+        function placeBlossom(lx, ly, lz, color, mat) {
+          add(bOrigin[0] + lx * bFrame.u[0] + ly * bFrame.axis[0] + lz * bFrame.v[0],
+              bOrigin[1] + lx * bFrame.u[1] + ly * bFrame.axis[1] + lz * bFrame.v[1],
+              bOrigin[2] + lx * bFrame.u[2] + ly * bFrame.axis[2] + lz * bFrame.v[2],
+              color, mat, K_STATIC, -1, bArrive + rand(-0.02, 0.02));
+        }
+        for (var bk = 0; bk < 5; bk++) {
+          var bPhi = TAU * bk / 5;
+          var BNS = 11, BNV = 9;
+          for (var bs = 0; bs < BNS; bs++) {
+            var s2 = bs / (BNS - 1);
+            var shape2 = petalShape(s2);
+            for (var bv = 0; bv < BNV; bv++) {
+              var u2 = -1 + 2 * bv / (BNV - 1);
+              var notch = 0.13 * Math.exp(-Math.pow(u2 / 0.16, 2)) * smoothstep(0.72, 1, s2);
+              var radius = 0.035 + SIZE * (s2 - notch);
+              var ang = bPhi + u2 * 0.52 * shape2;
+              var hgt = 0.10 * (1 - s2) - 0.05 * s2 + 0.055 * u2 * u2 * shape2;
+              var tone = clamp(0.25 + 0.75 * s2 + 0.10 * Math.abs(u2), 0, 1);
+              var bc = mixc(bLight, bDark, tone * 0.55);
+              var heart2 = Math.exp(-Math.pow(u2 / 0.5, 2)) * smoothstep(0.45, 0.05, s2);
+              bc = mixc(bc, SAKURA_CENTER, 0.75 * heart2);
+              bc = mixc(bc, SAKURA_DEEP, 0.28 * smoothstep(0.72, 1, Math.abs(u2)) * smoothstep(0.15, 0.6, s2));
+              placeBlossom(radius * Math.cos(ang), hgt, radius * Math.sin(ang), bc, M_BLOSSOM);
+            }
+          }
+        }
+        for (var bci = 0; bci < 26; bci++) {
+          var ba = rand(0, TAU), br = 0.085 * Math.sqrt(rng());
+          placeBlossom(br * Math.cos(ba), 0.075 + 0.03 * rng(), br * Math.sin(ba),
+                       scalec(SAKURA_CENTER, rand(0.85, 1.1)), M_BLOSSOM);
+        }
+        for (var bst = 0; bst < 9; bst++) {
+          var bsa = Math.PI * (3 - Math.sqrt(5)) * bst;
+          var bsr = 0.035 + 0.045 * (bst % 3) / 2;
+          var bx = bsr * Math.cos(bsa), bz = bsr * Math.sin(bsa);
+          placeBlossom(bx, 0.10, bz, FILAMENT, M_STAMEN);
+          for (var ban = 0; ban < 4; ban++) {
+            placeBlossom(bx + rand(-0.02, 0.02), 0.14 + rand(-0.015, 0.015), bz + rand(-0.02, 0.02),
+                         scalec(ANTHER, rand(0.85, 1.05)), M_STAMEN);
+          }
+        }
+      }
+
+      /* ----- hojas: fondo verde oscuro + láminas que asoman ----- */
+      (function () {
+        var N = 4400, ga = Math.PI * (3 - Math.sqrt(5));
+        for (var i = 0; i < N; i++) {
+          var y = 1 - (i + 0.5) / N * 2;
+          var polar = Math.acos(clamp(y, -1, 1));
+          if (polar < 0.85 || polar > 1.92) continue;
+          var r = Math.sqrt(1 - y * y), th = ga * i;
+          var d = [r * Math.sin(th), y, r * Math.cos(th)];
+          var patch = 0.5 + 0.5 * Math.sin(9 * th + 14 * polar) * Math.sin(17 * polar - 4 * th);
+          var tone = 0.22 + 0.30 * patch;
+          var col = patch < 0.30
+            ? [50, 32, 42]
+            : scalec(mixc(LEAF_DARK, LEAF_LIGHT, tone), 0.72);
+          var px = DOME[0] + d[0] * 1.64, py = DOME[1] + d[1] * 1.64, pz = DOME[2] + d[2] * 1.64;
+          add(px, py, pz, col, M_LEAF, K_STATIC, -1, 0.10 + 0.44 * climbOf(py));
+        }
+        for (var li = 0; li < 14; li++) {
+          var az = TAU * (li + rand(-0.3, 0.3)) / 14;
+          var lax = direction(rand(58, 86) * Math.PI / 180, az);
+          var blocked = false;
+          for (var a3 = 0; a3 < sakuraAxes.length; a3++) {
+            if (lax[0] * sakuraAxes[a3][0] + lax[1] * sakuraAxes[a3][1] + lax[2] * sakuraAxes[a3][2] > Math.cos(0.36)) blocked = true;
+          }
+          if (blocked) continue;
+          var side = normalize3(lax[2], 0, -lax[0]); // perpendicular horizontal aprox.
+          if (Math.abs(side[0]) + Math.abs(side[2]) < 0.01) side = [1, 0, 0];
+          var back = [
+            side[1] * lax[2] - side[2] * lax[1],
+            side[2] * lax[0] - side[0] * lax[2],
+            side[0] * lax[1] - side[1] * lax[0]];
+          var len = rand(0.95, 1.25), wid = rand(0.13, 0.19);
+          for (var ls = 0; ls < 14; ls++) {
+            var s3 = ls / 13;
+            var w3 = wid * Math.pow(Math.sin(Math.PI * Math.pow(s3, 0.8)), 0.8);
+            for (var lv = 0; lv < 5; lv++) {
+              var v3 = -1 + lv / 2;
+              var base = 1.52 + len * s3;
+              var px2 = DOME[0] + lax[0] * base + side[0] * w3 * v3 + back[0] * (0.22 * s3 * s3 + 0.05 * Math.abs(v3));
+              var py2 = DOME[1] + lax[1] * base + side[1] * w3 * v3 + back[1] * (0.22 * s3 * s3 + 0.05 * Math.abs(v3));
+              var pz2 = DOME[2] + lax[2] * base + side[2] * w3 * v3 + back[2] * (0.22 * s3 * s3 + 0.05 * Math.abs(v3));
+              var ltone = clamp(0.35 + 0.45 * s3 - 0.35 * Math.exp(-Math.pow(v3 / 0.22, 2)) + rand(-0.06, 0.06), 0, 1);
+              add(px2, py2, pz2, mixc(LEAF_DARK, LEAF_LIGHT, ltone), M_LEAF, K_STATIC, -1,
+                  0.24 + 0.5 * climbOf(py2));
+            }
+          }
+        }
+      })();
+
+      /* ----- papel pálido: cono con pliegues y borde festoneado ----- */
+      var PAPER_PROFILE = [ // [q, radio, y] de la punta inferior al borde
+        [0.00, 0.34, -5.00], [0.08, 0.74, -4.45], [0.16, 0.42, -3.95],
+        [0.34, 0.92, -2.95], [0.58, 1.55, -1.95], [0.82, 2.12, -1.15], [1.00, 2.48, -0.55]
+      ];
+      function paperAt(q) {
+        var prof = PAPER_PROFILE;
+        if (q <= 0) return [prof[0][1], prof[0][2]];
+        for (var i = 1; i < prof.length; i++) {
+          if (q <= prof[i][0] || i === prof.length - 1) {
+            var t = (q - prof[i - 1][0]) / (prof[i][0] - prof[i - 1][0]);
+            return [lerp(prof[i - 1][1], prof[i][1], t), lerp(prof[i - 1][2], prof[i][2], t)];
+          }
+        }
+        return [prof[prof.length - 1][1], prof[prof.length - 1][2]];
+      }
+      function buildPaperLayer(t0, t1, rows, corners, turn, rOff, yOff, shade) {
+        for (var ri2 = 0; ri2 < rows; ri2++) {
+          var t = lerp(t0, t1, rows === 1 ? 0 : ri2 / (rows - 1));
+          var approx = paperAt(t);
+          var count = Math.max(20, Math.round(TAU * approx[0] / 0.066));
+          for (var ai = 0; ai < count; ai++) {
+            var a = TAU * (ai + (ri2 % 2) * 0.5) / count;
+            var wedge = Math.abs(((a / TAU * corners + turn) % 1) * 2 - 1);
+            var topFactor = 0.90 + 0.16 * Math.pow(wedge, 1.2);
+            var q = t * topFactor;
+            var pr = paperAt(q);
+            var fold = Math.sin(a * corners * 3 + turn * 7) + 0.5 * Math.sin(a * corners * 5 + 2);
+            var radius = (pr[0] + rOff) * (1 + 0.030 * fold * smoothstep(0.02, 0.35, q) * (1 - 0.4 * q));
+            var y = pr[1] + yOff + 0.02 * fold * smoothstep(0.3, 1, q);
+            var tone = 0.55 + 0.13 * fold + 0.25 * smoothstep(0.35, 1, t)
+                     - 0.42 * Math.exp(-Math.pow((q - 0.16) / 0.06, 2));
+            var col = mixc(PAPER_DARK, PAPER_LIGHT, clamp(tone, 0, 1));
+            col = mixc(col, [255, 226, 232], 0.75 * smoothstep(0.96, 1.03, q));
+            add(radius * Math.sin(a), y, radius * Math.cos(a), scalec(col, shade),
+                M_PAPER, K_STATIC, -1, 0.02 + 0.40 * climbOf(y) + rand(-0.015, 0.015));
+          }
+        }
+      }
+      buildPaperLayer(0, 1, 112, 5, 0.2, 0, 0, 1);
+      buildPaperLayer(0.70, 1, 30, 6, 0.75, 0.07, -0.06, 0.92); // capa interior del borde
+
+      /* ----- listón: banda, moño y colas ----- */
+      (function () {
+        for (var hi = 0; hi < 6; hi++) {
+          var h = -1 + 2 * hi / 5;
+          var count = 38;
+          for (var ai = 0; ai < count; ai++) {
+            var a = TAU * ai / count;
+            var r = 0.45 + 0.025 * Math.cos(h * 2.5);
+            var tone = 0.78 + 0.2 * Math.sin(h * 9);
+            add(r * Math.sin(a), -3.98 + 0.15 * h, r * Math.cos(a),
+                mixc(RIBBON_DARK, RIBBON_LIGHT, clamp(tone, 0, 1)),
+                M_RIBBON, K_STATIC, -1, 0.16);
+          }
+        }
+        var front = [0, -3.98, 0.50];
+        for (var sgn = -1; sgn <= 1; sgn += 2) {
+          var loop = [[0, 0, 0], [sgn * 0.58, 0.50, 0.16], [sgn * 0.88, -0.20, 0.24], [0, 0.07, 0.12]];
+          var tail = [[0, 0, 0.04], [sgn * 0.20, -0.36, 0.22], [sgn * 0.30, -0.76, 0.20], [sgn * 0.54, -1.12, 0.30]];
+          var paths = [[loop, 0.19, 34, true], [tail, 0.14, 24, false]];
+          for (var pi2 = 0; pi2 < paths.length; pi2++) {
+            var path = paths[pi2][0], width = paths[pi2][1], steps = paths[pi2][2], isLoop = paths[pi2][3];
+            for (var ti = 0; ti < steps; ti++) {
+              var t = ti / (steps - 1);
+              var c = bezier(path[0], path[1], path[2], path[3], t);
+              var pinch = isLoop ? smoothstep(1, 0.7, t) : 1;
+              var w = width * (0.35 + 0.65 * smoothstep(0, 0.3, t) * pinch);
+              for (var vi2 = 0; vi2 < 5; vi2++) {
+                var v = -1 + vi2 / 2;
+                var tone2 = clamp(0.55 + 0.45 * Math.abs(v) + 0.2 * Math.sin(5 * t), 0, 1);
+                add(front[0] + c[0] + v * w * 0.35, front[1] + c[1] + v * w * 0.55,
+                    front[2] + c[2] + Math.abs(v) * w * 0.35,
+                    mixc(RIBBON_DARK, RIBBON_LIGHT, tone2), M_RIBBON, K_STATIC, -1, 0.18);
+              }
+            }
+          }
+        }
+        for (var ki = 0; ki < 70; ki++) {
+          var kd = normalize3(rand(-1, 1), rand(-1, 1), rand(-1, 1));
+          add(front[0] + kd[0] * 0.12, front[1] + kd[1] * 0.14, front[2] + 0.06 + kd[2] * 0.10,
+              scalec(RIBBON_LIGHT, rand(0.85, 1)), M_RIBBON, K_STATIC, -1, 0.18);
+        }
+      })();
+
+      /* ----- mariposa morpho azul ----- */
+      (function () {
+        var HALF = 0.66;
+        function interpStops(x, xs, ys) {
+          if (x <= xs[0]) return ys[0];
+          for (var i = 1; i < xs.length; i++) {
+            if (x <= xs[i]) return lerp(ys[i - 1], ys[i], (x - xs[i - 1]) / (xs[i] - xs[i - 1]));
+          }
+          return ys[ys.length - 1];
+        }
+        var foreA = [-12, 2, 22, 42, 58, 72], foreR = [0.40, 0.74, 0.96, 1.08, 0.80, 0.0];
+        var hindA = [-84, -70, -48, -28, -8, 6], hindR = [0.0, 0.55, 0.80, 0.80, 0.66, 0.0];
+        for (var gx = 0.05; gx < 1.1; gx += 0.065) {
+          for (var gz = -1.05; gz < 1.05; gz += 0.065) {
+            var r = Math.hypot(gx, gz);
+            var ang = Math.atan2(gz, gx) * 180 / Math.PI;
+            var limit = Math.max(interpStops(ang, foreA, foreR), interpStops(ang, hindA, hindR));
+            if (limit <= 0 || r >= limit) continue;
+            var q = r / limit;
+            var col = mixc(MORPHO_LIGHT, MORPHO_BLUE, smoothstep(0.10, 0.62, q));
+            col = mixc(col, MORPHO_EDGE, smoothstep(0.80, 0.88, q));
+            if (q > 0.90 && Math.sin(ang * 0.42) > 0.75) col = mixc(col, [230, 240, 255], 0.8);
+            add(gx * HALF, 0, gz * HALF, col, M_WING, K_WING, -1, 0);
+            add(-gx * HALF, 0, gz * HALF, col, M_WING, K_WING, -1, 0);
+          }
+        }
+        // cuerpo y antenas
+        for (var bi2 = 0; bi2 < 16; bi2++) {
+          var bz2 = lerp(-0.30, 0.26, bi2 / 15);
+          var brad = 0.028 + 0.02 * Math.sin(Math.PI * bi2 / 15);
+          for (var bj = 0; bj < 6; bj++) {
+            var ba2 = TAU * bj / 6;
+            add(Math.cos(ba2) * brad, Math.sin(ba2) * brad, bz2,
+                [92, 70, 62], M_WING, K_BODY, -1, 0);
+          }
+        }
+        for (var sgn2 = -1; sgn2 <= 1; sgn2 += 2) {
+          for (var ai2 = 0; ai2 < 8; ai2++) {
+            var t2 = ai2 / 7;
+            var p = bezier([0, 0.02, 0.24], [sgn2 * 0.07, 0.08, 0.36],
+                           [sgn2 * 0.13, 0.10, 0.44], [sgn2 * 0.15, 0.09, 0.48], t2);
+            add(p[0], p[1], p[2], [92, 70, 62], M_WING, K_BODY, -1, 0);
+          }
+        }
+      })();
+
+      /* ----- convertir a arreglos tipados + claves de color ----- */
+      var COUNT = P.x.length;
+      var px = Float32Array.from(P.x), py = Float32Array.from(P.y), pz = Float32Array.from(P.z);
+      var pMat = Uint8Array.from(P.mat), pKind = Uint8Array.from(P.kind);
+      var pAux = Int16Array.from(P.aux), pArrive = Float32Array.from(P.arrive);
+      var pSBin = Uint8Array.from(P.sBin), pAcross = Float32Array.from(P.across);
+      var pLift = Float32Array.from(P.lift), pCosPhi = Float32Array.from(P.cosPhi);
+      var pSinPhi = Float32Array.from(P.sinPhi);
+      var pLevel = new Uint8Array(COUNT);
+      var pColorKey = new Int32Array(COUNT * 3); // [oscuro, normal, brillante]
+      var pRand = new Float32Array(COUNT);
+      var pGlowCat = new Uint8Array(COUNT);
+      function quantKey(r, g, b) {
+        var qr = clamp(Math.round(r / 15), 0, 17);
+        var qg = clamp(Math.round(g / 15), 0, 17);
+        var qb = clamp(Math.round(b / 15), 0, 17);
+        return (qr * 18 + qg) * 18 + qb;
+      }
+      for (var i3 = 0; i3 < COUNT; i3++) {
+        var cr = P.col[i3 * 3], cg = P.col[i3 * 3 + 1], cb = P.col[i3 * 3 + 2];
+        var lum = 0.30 * cr + 0.59 * cg + 0.11 * cb;
+        pLevel[i3] = (lum > 52 ? 1 : 0) + (lum > 118 ? 1 : 0);
+        pColorKey[i3 * 3] = quantKey(cr * 0.76, cg * 0.76, cb * 0.76);
+        pColorKey[i3 * 3 + 1] = quantKey(cr, cg, cb);
+        pColorKey[i3 * 3 + 2] = quantKey(cr * 1.10 + 8, cg * 1.10 + 8, cb * 1.10 + 8);
+        pRand[i3] = rng();
+        // categoría de brillo para las partículas de la intro
+        if (pMat[i3] === M_WING) pGlowCat[i3] = 3;
+        else if (pMat[i3] === M_LEAF) pGlowCat[i3] = 2;
+        else if (pMat[i3] === M_STAMEN && cr > 200 && cg > 170) pGlowCat[i3] = 4;
+        else if (lum > 225) pGlowCat[i3] = 1;
+        else pGlowCat[i3] = 0;
+      }
+      P = null;
+
+      // partículas de la intro: subconjunto que vuela hasta su lugar
+      var particles = [];
+      for (var i4 = 0; i4 < COUNT; i4++) {
+        if (pKind[i4] === K_WING || pKind[i4] === K_BODY) continue;
+        var prob = (pMat[i4] === M_SAKURA || pMat[i4] === M_BLOSSOM) ? 0.16 : 0.07;
+        if (rng() < prob) {
+          particles.push({
+            idx: i4,
+            angle: rand(0, TAU),
+            radius: rand(0.35, 1.05),
+            drift: rand(-0.16, 0.16),
+            size: rand(7, 14)
+          });
+        }
+      }
+      // destellos sobre pétalos frontales
+      var sparkles = [];
+      for (var i5 = 0; i5 < COUNT && sparkles.length < 40; i5 += 37) {
+        if (pMat[i5] === M_SAKURA && pKind[i5] === K_PETAL) {
+          sparkles.push({ idx: i5, phase: rand(0, TAU), speed: rand(1.2, 2.4), size: rand(9, 17) });
+        }
+      }
+
+      /* ---------- sprites pre-renderizados (sin shadowBlur por frame) ---------- */
+      var canvas = document.getElementById("scene");
+      var ctx = canvas.getContext("2d", { alpha: true });
+      var spriteCache = new Map();
+      var cellW = 6, cellH = 9, cols = 0, rows = 0, fontPx = 10, dprEff = 1;
+      var viewW = 0, viewH = 0;
+
+      function makeGlyphSprite(ch, colorKey) {
+        var qb = colorKey % 18, qg = Math.floor(colorKey / 18) % 18, qr = Math.floor(colorKey / 324);
+        var r = Math.min(255, qr * 15), g = Math.min(255, qg * 15), b = Math.min(255, qb * 15);
+        var c = document.createElement("canvas");
+        c.width = Math.max(2, Math.ceil(cellW * dprEff) + 1);
+        c.height = Math.max(2, Math.ceil(cellH * dprEff) + 1);
+        var g2 = c.getContext("2d");
+        g2.setTransform(dprEff, 0, 0, dprEff, 0, 0);
+        // fondo de celda atenuado + glifo brillante, como la máscara del script
+        g2.fillStyle = "rgb(" + Math.round(r * 0.50) + "," + Math.round(g * 0.50) + "," + Math.round(b * 0.50) + ")";
+        g2.fillRect(0, 0, cellW + 1, cellH + 1);
+        g2.font = "700 " + fontPx + "px ui-monospace, 'SF Mono', Menlo, Consolas, monospace";
+        g2.textAlign = "center";
+        g2.textBaseline = "middle";
+        g2.fillStyle = "rgb(" + Math.min(255, Math.round(r * 1.14 + 6)) + "," +
+                       Math.min(255, Math.round(g * 1.14 + 6)) + "," +
+                       Math.min(255, Math.round(b * 1.14 + 6)) + ")";
+        g2.fillText(ch, cellW / 2, cellH / 2 + 0.5);
+        return c;
+      }
+      function glyphSprite(ch, colorKey) {
+        var key = ch.charCodeAt(0) * 10000 + colorKey;
+        var spr = spriteCache.get(key);
+        if (!spr) {
+          spr = makeGlyphSprite(ch, colorKey);
+          spriteCache.set(key, spr);
+        }
+        return spr;
+      }
+
+      function makeGlowSprite(rgb) {
+        var c = document.createElement("canvas");
+        c.width = c.height = 48;
+        var g2 = c.getContext("2d");
+        var grad = g2.createRadialGradient(24, 24, 0, 24, 24, 24);
+        grad.addColorStop(0, "rgba(255,255,255,0.95)");
+        grad.addColorStop(0.25, "rgba(" + rgb + ",0.75)");
+        grad.addColorStop(1, "rgba(" + rgb + ",0)");
+        g2.fillStyle = grad;
+        g2.fillRect(0, 0, 48, 48);
+        return c;
+      }
+      var glowSprites = [
+        makeGlowSprite("255,168,200"), // rosa sakura
+        makeGlowSprite("255,238,244"), // blanco rosado
+        makeGlowSprite("140,200,130"), // hoja
+        makeGlowSprite("110,200,255"), // morpho
+        makeGlowSprite("250,216,112")  // antera
+      ];
+      var sparkleSprite = makeGlowSprite("255,220,235");
+
+      function makePetalSprite(tone) {
+        var c = document.createElement("canvas");
+        c.width = 44; c.height = 58;
+        var g2 = c.getContext("2d");
+        g2.translate(22, 29);
+        g2.beginPath();
+        // óvalo con muesca en la punta, como el pétalo de cerezo
+        g2.moveTo(0, -24);
+        g2.bezierCurveTo(7, -27, 15, -18, 16, -6);
+        g2.bezierCurveTo(17, 8, 10, 24, 0, 27);
+        g2.bezierCurveTo(-10, 24, -17, 8, -16, -6);
+        g2.bezierCurveTo(-15, -18, -7, -27, 0, -24);
+        g2.closePath();
+        var grad = g2.createLinearGradient(0, -27, 0, 27);
+        grad.addColorStop(0, tone[0]);
+        grad.addColorStop(1, tone[1]);
+        g2.fillStyle = grad;
+        g2.fill();
+        g2.strokeStyle = "rgba(233,130,170,0.55)";
+        g2.lineWidth = 1.6;
+        g2.beginPath();
+        g2.moveTo(0, -20);
+        g2.quadraticCurveTo(1.5, 0, 0, 24);
+        g2.stroke();
+        return c;
+      }
+      var petalSprites = [
+        makePetalSprite(["rgba(255,214,228,0.92)", "rgba(252,186,210,0.92)"]),
+        makePetalSprite(["rgba(252,196,218,0.92)", "rgba(248,164,196,0.92)"]),
+        makePetalSprite(["rgba(255,232,240,0.92)", "rgba(255,205,224,0.92)"]),
+        makePetalSprite(["rgba(250,186,210,0.92)", "rgba(240,150,190,0.92)"])
+      ];
+      var falling = [];
+      for (var fi = 0; fi < 26; fi++) {
+        falling.push({
+          seed: rng(), x: rng(), speed: rand(0.030, 0.058),
+          sway: rand(0.02, 0.055), phase: rand(0, TAU),
+          spin: rand(-0.9, 0.9), flutter: rand(1.4, 2.6),
+          size: rand(9, 16), sprite: Math.floor(rng() * petalSprites.length)
+        });
+      }
+
+      /* ---------- calidad adaptativa ---------- */
+      var QUALITY = [
+        { keep: 1.00, scale: 1.00, grid: 1.00, petals: 24, particles: 1.00 },
+        { keep: 0.78, scale: 0.92, grid: 0.94, petals: 18, particles: 0.75 },
+        { keep: 0.58, scale: 0.84, grid: 0.86, petals: 13, particles: 0.55 },
+        { keep: 0.42, scale: 0.74, grid: 0.78, petals: 9,  particles: 0.38 }
+      ];
+      var qualityLevel = 0;
+      var frameEma = 16, framesSinceCheck = 0, lastQualityChange = 0;
+
+      /* ---------- tamaño / rejilla ---------- */
+      var bestDepth = null, bestIdx = null, occupied = null;
+      function resize() {
+        viewW = window.innerWidth;
+        viewH = window.innerHeight;
+        var isMobile = Math.min(viewW, viewH) < 640;
+        var dprCap = isMobile ? 1.25 : 1.5;
+        dprEff = Math.min(window.devicePixelRatio || 1, dprCap) * QUALITY[qualityLevel].scale;
+        // techo de píxeles totales para gama media
+        var maxPixels = 1700000;
+        var pixels = viewW * viewH * dprEff * dprEff;
+        if (pixels > maxPixels) dprEff *= Math.sqrt(maxPixels / pixels);
+        canvas.width = Math.round(viewW * dprEff);
+        canvas.height = Math.round(viewH * dprEff);
+
+        cols = clamp(Math.round(viewW / 4.45 * QUALITY[qualityLevel].grid), 60, 185);
+        cellW = viewW / cols;
+        cellH = cellW * 1.52;
+        rows = Math.ceil(viewH / cellH);
+        fontPx = cellW / 0.60;
+        bestDepth = new Float32Array(cols * rows);
+        bestIdx = new Int32Array(cols * rows);
+        occupied = new Int32Array(cols * rows);
+        spriteCache.clear();
+      }
+      var resizeTimer = 0;
+      window.addEventListener("resize", function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(resize, 120);
+      });
+      resize();
+
+      /* ---------- estado / interacción ---------- */
+      var INTRO_SECONDS = 3.6, LOOP_SECONDS = 24, CAMERA_DISTANCE = 17;
+      var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var sceneTime = reducedMotion ? INTRO_SECONDS + 1.5 : 0;
+      var yawOffset = 0, yawVelocity = 0, tiltOffset = 0, manualZoom = 1;
+      var dragging = false, dragMoved = 0, dragStartT = 0, lastPX = 0, lastPY = 0;
+
+      function replay() {
+        sceneTime = 0;
+        yawOffset = 0; yawVelocity = 0; tiltOffset = 0; manualZoom = 1;
+      }
+      canvas.addEventListener("pointerdown", function (e) {
+        dragging = true; dragMoved = 0; dragStartT = performance.now();
+        lastPX = e.clientX; lastPY = e.clientY;
+        yawVelocity = 0;
+        canvas.setPointerCapture(e.pointerId);
+      });
+      canvas.addEventListener("pointermove", function (e) {
+        if (!dragging) return;
+        var dx = e.clientX - lastPX, dy = e.clientY - lastPY;
+        lastPX = e.clientX; lastPY = e.clientY;
+        dragMoved += Math.abs(dx) + Math.abs(dy);
+        yawOffset += dx * 0.006;
+        yawVelocity = dx * 0.006;
+        tiltOffset = clamp(tiltOffset + dy * 0.0022, -0.30, 0.38);
+      });
+      function endPointer(e) {
+        if (!dragging) return;
+        dragging = false;
+        var dt = performance.now() - dragStartT;
+        if (dragMoved < 9 && dt < 380 && !reducedMotion) replay();
+      }
+      canvas.addEventListener("pointerup", endPointer);
+      canvas.addEventListener("pointercancel", function () { dragging = false; });
+      canvas.addEventListener("wheel", function (e) {
+        e.preventDefault();
+        manualZoom = clamp(manualZoom * (e.deltaY < 0 ? 1.07 : 0.935), 0.75, 2.4);
+      }, { passive: false });
+      canvas.addEventListener("keydown", function (e) {
+        if (e.key === " " || e.key === "Enter" || e.key === "r" || e.key === "R") {
+          e.preventDefault(); replay();
+        } else if (e.key === "ArrowLeft") { yawOffset -= 0.18; }
+        else if (e.key === "ArrowRight") { yawOffset += 0.18; }
+        else if (e.key === "ArrowUp") { tiltOffset = clamp(tiltOffset - 0.08, -0.30, 0.38); }
+        else if (e.key === "ArrowDown") { tiltOffset = clamp(tiltOffset + 0.08, -0.30, 0.38); }
+      });
+
+      /* ---------- tablas de apertura de pétalos ---------- */
+      var radialTable = new Float32Array(FLOWERS * 33);
+      var heightTable = new Float32Array(FLOWERS * 33);
+      function updateBloomTables(bloom) {
+        for (var f2 = 0; f2 < FLOWERS; f2++) {
+          var b = bloom[f2], size = flowerSize[f2];
+          for (var bin = 0; bin <= 32; bin++) {
+            var s = bin / 32;
+            var alpha = lerp(0.18 + 0.35 * s, 0.68 + 0.78 * s, b);
+            radialTable[f2 * 33 + bin] = (0.05 + 1.05 * s * Math.sin(alpha)) * size;
+            heightTable[f2 * 33 + bin] = (1.05 * s * Math.cos(alpha)) * size;
+          }
+        }
+      }
+
+      /* ---------- render ---------- */
+      var lastNow = performance.now();
+      var projX = new Float32Array(COUNT), projY = new Float32Array(COUNT), projZ = new Float32Array(COUNT);
+      var projOk = new Uint8Array(COUNT);
+
+      function render(now) {
+        requestAnimationFrame(render);
+        var dtMs = now - lastNow;
+        lastNow = now;
+        if (dtMs > 120) dtMs = 120;
+        if (!reducedMotion) sceneTime += dtMs / 1000;
+        if (!dragging && Math.abs(yawVelocity) > 0.00004) {
+          yawOffset += yawVelocity;
+          yawVelocity *= 0.94;
+        }
+
+        // calidad adaptativa según FPS real
+        if (!reducedMotion && dtMs > 0 && dtMs < 100) {
+          frameEma = frameEma * 0.94 + dtMs * 0.06;
+          framesSinceCheck++;
+          if (framesSinceCheck >= 50 && now - lastQualityChange > 2600) {
+            framesSinceCheck = 0;
+            if (frameEma > 27 && qualityLevel < QUALITY.length - 1) {
+              qualityLevel++; lastQualityChange = now; frameEma = 20; resize();
+            } else if (frameEma < 12.5 && qualityLevel > 0 && now - lastQualityChange > 6000) {
+              qualityLevel--; lastQualityChange = now; resize();
+            }
+          }
+        }
+
+        var introT = clamp(sceneTime / INTRO_SECONDS, 0, 1);
+        var loopT = Math.max(0, sceneTime - INTRO_SECONDS);
+        var phase = TAU * (((sceneTime - INTRO_SECONDS) / LOOP_SECONDS) % 1);
+        if (phase < 0) phase += TAU;
+        var u = (loopT / LOOP_SECONDS) % 1;
+        var yaw = phase + 0.62 * Math.sin(phase) + 0.524 + yawOffset;
+        var tilt = 0.26 + tiltOffset;
+        var cosYaw = Math.cos(yaw), sinYaw = Math.sin(yaw);
+        var cosTilt = Math.cos(tilt), sinTilt = Math.sin(tilt);
+
+        // zoom periódico a la flor protagonista, como el closeup del script
+        var close = introT < 1 ? 0 : smoothstep(0.16, 0.42, u) * smoothstep(0.88, 0.62, u);
+        var zoom = Math.pow(1.8, close) * manualZoom;
+        var fitScale = Math.min(viewW / 5.9, viewH / 9.3);
+        var scale = fitScale * zoom;
+        var cx = viewW / 2, cy = viewH * (viewW < viewH ? 0.46 : 0.52);
+
+        // flor protagonista (anillo interior, índice 1)
+        var hero = 1;
+        var hx = flowerOrigin[hero * 3] + flowerAxis[hero * 3] * 0.45;
+        var hy = flowerOrigin[hero * 3 + 1] + flowerAxis[hero * 3 + 1] * 0.45;
+        var hz = flowerOrigin[hero * 3 + 2] + flowerAxis[hero * 3 + 2] * 0.45;
+        var heroX1 = hx * cosYaw + hz * sinYaw;
+        var heroZ1 = -hx * sinYaw + hz * cosYaw;
+        var heroY2 = hy * cosTilt - heroZ1 * sinTilt;
+        var shift = close;
+        var panX = heroX1 * shift;
+        var panY = -1.35 * (1 - shift) + heroY2 * shift;
+
+        // apertura de las flores grandes
+        var bloom = new Float32Array(FLOWERS);
+        for (var bf = 0; bf < FLOWERS; bf++) {
+          var order = 0.25 * (1 - bf / (FLOWERS - 1));
+          var opened = introT >= 1 ? 1 : smoothstep(0, 1, (introT - 0.34) / 0.55 * 1.25 - order);
+          bloom[bf] = opened * (1 - 0.05 * (0.5 + 0.5 * Math.sin(2 * phase + flowerOffset[bf])));
+        }
+        updateBloomTables(bloom);
+
+        // pose de la mariposa
+        var early = 1 - introT;
+        var orbit = phase - TAU * 1.3 * Math.pow(early, 1.6);
+        var bPos = [
+          2.28 * Math.sin(orbit) - 5.0 * Math.pow(early, 7),
+          2.30 + 0.26 * Math.sin(2 * phase + 0.6) + 0.10 * Math.sin(5 * phase) - 3.4 * Math.pow(early, 1.4),
+          1.85 * Math.cos(orbit)
+        ];
+        var ahead = normalize3(2.28 * Math.cos(orbit), 0.35 * Math.cos(2 * phase + 0.6), -1.85 * Math.sin(orbit));
+        var side = normalize3(
+          1.0 * ahead[2] - 0.75 * ahead[1],
+          0.75 * ahead[0] - (-0.15) * ahead[2],
+          (-0.15) * ahead[1] - 1.0 * ahead[0]);
+        var up = [
+          ahead[1] * side[2] - ahead[2] * side[1],
+          ahead[2] * side[0] - ahead[0] * side[2],
+          ahead[0] * side[1] - ahead[1] * side[0]];
+        var beat = Math.sin(30 * phase);
+        var flap = (24 + 40 * beat) * Math.PI / 180;
+        var cosFlap = Math.cos(flap), sinFlap = Math.sin(flap);
+        bPos[1] -= 0.05 * beat;
+
+        var quality = QUALITY[qualityLevel];
+        var keepProb = quality.keep;
+        bestDepth.fill(Infinity);
+        var occupiedCount = 0;
+        projOk.fill(0);
+
+        for (var i = 0; i < COUNT; i++) {
+          if (pRand[i] > keepProb) continue;
+          if (introT < 1 && pArrive[i] > introT) continue;
+          var kind = pKind[i];
+          var wx, wy, wz;
+          if (kind === K_PETAL) {
+            var fl = pAux[i];
+            var binIdx = fl * 33 + pSBin[i];
+            var radial = radialTable[binIdx];
+            var across = pAcross[i] * (0.55 + 0.45 * bloom[fl]) * flowerSize[fl];
+            var lx = radial * pCosPhi[i] - across * pSinPhi[i];
+            var lz = radial * pSinPhi[i] + across * pCosPhi[i];
+            var ly = heightTable[binIdx] + pLift[i] * flowerSize[fl];
+            wx = flowerOrigin[fl * 3] + lx * flowerU[fl * 3] + ly * flowerAxis[fl * 3] + lz * flowerV[fl * 3];
+            wy = flowerOrigin[fl * 3 + 1] + lx * flowerU[fl * 3 + 1] + ly * flowerAxis[fl * 3 + 1] + lz * flowerV[fl * 3 + 1];
+            wz = flowerOrigin[fl * 3 + 2] + lx * flowerU[fl * 3 + 2] + ly * flowerAxis[fl * 3 + 2] + lz * flowerV[fl * 3 + 2];
+          } else if (kind === K_STAMEN) {
+            var fl2 = pAux[i];
+            var grow = 0.35 + 0.65 * bloom[fl2];
+            var gx2 = px[i] * grow * grow * flowerSize[fl2];
+            var gy2 = py[i] * grow * flowerSize[fl2];
+            var gz2 = pz[i] * grow * grow * flowerSize[fl2];
+            wx = flowerOrigin[fl2 * 3] + gx2 * flowerU[fl2 * 3] + gy2 * flowerAxis[fl2 * 3] + gz2 * flowerV[fl2 * 3];
+            wy = flowerOrigin[fl2 * 3 + 1] + gx2 * flowerU[fl2 * 3 + 1] + gy2 * flowerAxis[fl2 * 3 + 1] + gz2 * flowerV[fl2 * 3 + 1];
+            wz = flowerOrigin[fl2 * 3 + 2] + gx2 * flowerU[fl2 * 3 + 2] + gy2 * flowerAxis[fl2 * 3 + 2] + gz2 * flowerV[fl2 * 3 + 2];
+          } else if (kind === K_WING || kind === K_BODY) {
+            var bx = px[i], by = py[i], bz = pz[i];
+            if (kind === K_WING) {
+              by = Math.abs(bx) * sinFlap;
+              bx = bx * cosFlap;
+            }
+            wx = bPos[0] + bx * side[0] + by * up[0] + bz * ahead[0];
+            wy = bPos[1] + bx * side[1] + by * up[1] + bz * ahead[1];
+            wz = bPos[2] + bx * side[2] + by * up[2] + bz * ahead[2];
+            // la mariposa orbita en el espacio del mundo: solo inclinación de cámara
+            var by2 = wy * cosTilt - wz * sinTilt;
+            var bz2 = wy * sinTilt + wz * cosTilt;
+            var bPersp = CAMERA_DISTANCE / (CAMERA_DISTANCE - bz2);
+            var bsx = cx + (wx - panX) * scale * bPersp;
+            var bsy = cy - (by2 - panY) * scale * bPersp;
+            projX[i] = bsx; projY[i] = bsy; projZ[i] = bz2; projOk[i] = 1;
+            var bCol = Math.floor(bsx / cellW), bRow = Math.floor(bsy / cellH);
+            if (bCol < 0 || bCol >= cols || bRow < 0 || bRow >= rows) continue;
+            var bCell = bRow * cols + bCol;
+            var bDepth = CAMERA_DISTANCE - bz2;
+            if (bDepth < bestDepth[bCell] - 0.015) {
+              if (bestDepth[bCell] === Infinity) occupied[occupiedCount++] = bCell;
+              bestDepth[bCell] = bDepth;
+              bestIdx[bCell] = i;
+            }
+            continue;
+          } else {
+            wx = px[i]; wy = py[i]; wz = pz[i];
+          }
+          var x1 = wx * cosYaw + wz * sinYaw;
+          var z1 = -wx * sinYaw + wz * cosYaw;
+          var y2 = wy * cosTilt - z1 * sinTilt;
+          var z2 = wy * sinTilt + z1 * cosTilt;
+          var persp = CAMERA_DISTANCE / (CAMERA_DISTANCE - z2);
+          var sx = cx + (x1 - panX) * scale * persp;
+          var sy = cy - (y2 - panY) * scale * persp;
+          projX[i] = sx; projY[i] = sy; projZ[i] = z2; projOk[i] = 1;
+          var col = Math.floor(sx / cellW), row = Math.floor(sy / cellH);
+          if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
+          var cell = row * cols + col;
+          var depth = CAMERA_DISTANCE - z2;
+          if (depth < bestDepth[cell] - 0.015) {
+            if (bestDepth[cell] === Infinity) occupied[occupiedCount++] = cell;
+            bestDepth[cell] = depth;
+            bestIdx[cell] = i;
+          }
+        }
+
+        /* relleno de huecos: celda vacía entre dos ocupadas hereda una vecina */
+        var gapFills = [];
+        for (var gr = 1; gr < rows - 1; gr++) {
+          for (var gc = 1; gc < cols - 1; gc++) {
+            var gCell = gr * cols + gc;
+            if (bestDepth[gCell] !== Infinity) continue;
+            var left = gCell - 1, right = gCell + 1, upC = gCell - cols, downC = gCell + cols;
+            if (bestDepth[left] !== Infinity && bestDepth[right] !== Infinity &&
+                Math.abs(bestDepth[left] - bestDepth[right]) < 0.6) {
+              gapFills.push(gCell, bestIdx[left]);
+            } else if (bestDepth[upC] !== Infinity && bestDepth[downC] !== Infinity &&
+                Math.abs(bestDepth[upC] - bestDepth[downC]) < 0.6) {
+              gapFills.push(gCell, bestIdx[upC]);
+            }
+          }
+        }
+        for (var gf = 0; gf < gapFills.length; gf += 2) {
+          bestDepth[gapFills[gf]] = 0;
+          bestIdx[gapFills[gf]] = gapFills[gf + 1];
+          occupied[occupiedCount++] = gapFills[gf];
+        }
+
+        /* dibujo de celdas con sprites */
+        ctx.setTransform(dprEff, 0, 0, dprEff, 0, 0);
+        ctx.clearRect(0, 0, viewW, viewH);
+        var freshWindow = introT < 1;
+        for (var oi = 0; oi < occupiedCount; oi++) {
+          var cell2 = occupied[oi];
+          var idx = bestIdx[cell2];
+          var cCol = cell2 % cols;
+          var cRow = (cell2 - cCol) / cols;
+          var token = TOKENS[pMat[idx]][pLevel[idx]];
+          var ch = token.charAt((cCol + 5 * cRow) % token.length);
+          if (ch === " ") continue;
+          var shadeIdx = projZ[idx] > 1.15 ? 2 : (projZ[idx] < -1.15 ? 0 : 1);
+          if (freshWindow && introT - pArrive[idx] < 0.055) shadeIdx = 2;
+          var spr = glyphSprite(ch, pColorKey[idx * 3 + shadeIdx]);
+          ctx.drawImage(spr, cCol * cellW, cRow * cellH, cellW + 0.7, cellH + 0.7);
+        }
+
+        /* partículas que se juntan formando el ramo */
+        if (introT < 1) {
+          var FLIGHT = 0.20;
+          var activeParticles = Math.floor(particles.length * quality.particles);
+          ctx.globalCompositeOperation = "lighter";
+          for (var pai = 0; pai < activeParticles; pai++) {
+            var part = particles[pai];
+            var pIdx = part.idx;
+            var arrive = pArrive[pIdx];
+            var p = 1 + (introT - arrive) / FLIGHT;
+            if (p <= 0 || p >= 1) continue;
+            // destino actual del punto (aunque aún no se dibuje en la rejilla)
+            var tx, ty;
+            if (projOk[pIdx]) { tx = projX[pIdx]; ty = projY[pIdx]; }
+            else {
+              // proyectar aunque no haya pasado el filtro de llegada
+              var kind2 = pKind[pIdx];
+              var wx2, wy2, wz2;
+              if (kind2 === K_PETAL) {
+                var fl3 = pAux[pIdx];
+                var bin2 = fl3 * 33 + pSBin[pIdx];
+                var rad2 = radialTable[bin2];
+                var acr2 = pAcross[pIdx] * (0.55 + 0.45 * bloom[fl3]) * flowerSize[fl3];
+                var lx2 = rad2 * pCosPhi[pIdx] - acr2 * pSinPhi[pIdx];
+                var lz2 = rad2 * pSinPhi[pIdx] + acr2 * pCosPhi[pIdx];
+                var ly2 = heightTable[bin2] + pLift[pIdx] * flowerSize[fl3];
+                wx2 = flowerOrigin[fl3 * 3] + lx2 * flowerU[fl3 * 3] + ly2 * flowerAxis[fl3 * 3] + lz2 * flowerV[fl3 * 3];
+                wy2 = flowerOrigin[fl3 * 3 + 1] + lx2 * flowerU[fl3 * 3 + 1] + ly2 * flowerAxis[fl3 * 3 + 1] + lz2 * flowerV[fl3 * 3 + 1];
+                wz2 = flowerOrigin[fl3 * 3 + 2] + lx2 * flowerU[fl3 * 3 + 2] + ly2 * flowerAxis[fl3 * 3 + 2] + lz2 * flowerV[fl3 * 3 + 2];
+              } else if (kind2 === K_STAMEN) {
+                var fl4 = pAux[pIdx];
+                var grow2 = 0.35 + 0.65 * bloom[fl4];
+                var gx3 = px[pIdx] * grow2 * grow2 * flowerSize[fl4];
+                var gy3 = py[pIdx] * grow2 * flowerSize[fl4];
+                var gz3 = pz[pIdx] * grow2 * grow2 * flowerSize[fl4];
+                wx2 = flowerOrigin[fl4 * 3] + gx3 * flowerU[fl4 * 3] + gy3 * flowerAxis[fl4 * 3] + gz3 * flowerV[fl4 * 3];
+                wy2 = flowerOrigin[fl4 * 3 + 1] + gx3 * flowerU[fl4 * 3 + 1] + gy3 * flowerAxis[fl4 * 3 + 1] + gz3 * flowerV[fl4 * 3 + 1];
+                wz2 = flowerOrigin[fl4 * 3 + 2] + gx3 * flowerU[fl4 * 3 + 2] + gy3 * flowerAxis[fl4 * 3 + 2] + gz3 * flowerV[fl4 * 3 + 2];
+              } else {
+                wx2 = px[pIdx]; wy2 = py[pIdx]; wz2 = pz[pIdx];
+              }
+              var x12 = wx2 * cosYaw + wz2 * sinYaw;
+              var z12 = -wx2 * sinYaw + wz2 * cosYaw;
+              var y22 = wy2 * cosTilt - z12 * sinTilt;
+              var z22 = wy2 * sinTilt + z12 * cosTilt;
+              var persp2 = CAMERA_DISTANCE / (CAMERA_DISTANCE - z22);
+              tx = cx + (x12 - panX) * scale * persp2;
+              ty = cy - (y22 - panY) * scale * persp2;
+            }
+            var ease = smoothstep(0, 1, p);
+            var startR = part.radius * Math.min(viewW, viewH) * 0.62;
+            var startX = cx + Math.cos(part.angle) * startR;
+            var startY = cy + Math.sin(part.angle) * startR * 0.9 - viewH * 0.06;
+            var driftAmt = Math.sin(Math.PI * p) * part.drift * viewW;
+            var fx = lerp(startX, tx, ease) + driftAmt * Math.cos(part.angle + Math.PI / 2);
+            var fy = lerp(startY, ty, ease) + driftAmt * Math.sin(part.angle + Math.PI / 2)
+                     - Math.sin(Math.PI * p) * viewH * 0.03;
+            var alpha = Math.sin(Math.PI * clamp(p, 0, 1));
+            var size = part.size * (0.55 + 0.65 * p);
+            ctx.globalAlpha = 0.28 + 0.62 * alpha;
+            ctx.drawImage(glowSprites[pGlowCat[pIdx]], fx - size / 2, fy - size / 2, size, size);
+          }
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = "source-over";
+        }
+
+        /* destellos suaves sobre los pétalos */
+        if (introT >= 1 && close < 0.85) {
+          ctx.globalCompositeOperation = "lighter";
+          for (var spi = 0; spi < sparkles.length; spi++) {
+            var spk = sparkles[spi];
+            if (!projOk[spk.idx] || projZ[spk.idx] < 0.6) continue;
+            var tw = 0.5 + 0.5 * Math.sin(sceneTime * spk.speed + spk.phase);
+            if (tw < 0.72) continue;
+            var sSize = spk.size * (0.6 + 0.6 * tw);
+            ctx.globalAlpha = (tw - 0.72) * 1.6;
+            ctx.drawImage(sparkleSprite, projX[spk.idx] - sSize / 2, projY[spk.idx] - sSize / 2, sSize, sSize);
+          }
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = "source-over";
+        }
+
+        /* pétalos rosados cayendo */
+        var petalCount = Math.min(quality.petals, falling.length);
+        for (var fpi = 0; fpi < petalCount; fpi++) {
+          var fp = falling[fpi];
+          var fall = ((fp.seed + sceneTime * fp.speed) % 1.14) - 0.07;
+          var swayX = fp.sway * Math.sin(sceneTime * 0.55 + fp.phase);
+          var fx2 = (fp.x + swayX) * viewW;
+          var fy2 = fall * viewH;
+          var rot = fp.phase + sceneTime * fp.spin;
+          var flip = 0.35 + 0.65 * Math.abs(Math.cos(sceneTime * fp.flutter + fp.phase));
+          var pSize = fp.size * (viewH > viewW ? 1 : 0.85);
+          ctx.save();
+          ctx.translate(fx2, fy2);
+          ctx.rotate(rot);
+          ctx.scale(flip, 1);
+          ctx.globalAlpha = 0.78;
+          ctx.drawImage(petalSprites[fp.sprite], -pSize / 2, -pSize * 0.66, pSize, pSize * 1.32);
+          ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+      }
+      requestAnimationFrame(render);
+    })();
+    </script>
+  </body>
+</html>
